@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agente Cycling Road – risultati del ciclismo su strada (UCI Competitions -> Notion) (scheda 85)
 
-Versione 0.1 (17/12/2026)
+Versione 0.2 (17/12/2026) · senza le gare di classe 1.2 (decisione di Gualtiero, scheda 85 §7)
 ---------------------------------------------------------------------------
 Legge dal sito ufficiale «UCI Competitions» (uci-competition.tech.uci.ch) le classifiche delle gare
 principali e le scrive nel database Notion «🚴 Agente Cycling Road»: UNA RIGA PER CORRIDORE E PER PROVA.
@@ -12,15 +12,14 @@ Gare lette (classe UCI della gara):
     CM             Campionati del Mondo                        -> «Campionati del Mondo»
     CC             Campionati continentali                     -> «Campionati continentali»
     JR, JC         Giochi multisport (JC = Giochi asiatici)    -> «Giochi multisport»
-    1.2            SOLO i Giochi multisport registrati in questa classe (Bolivariani, Mediterraneo,
-                   Centroamericani, ODESUR…), riconosciuti dal nome
     JO             Giochi Olimpici                             -> «Giochi Olimpici»
 
 Specialità (nomi di Athletes: Gender + 's + Specialità = «Men's Road Race»):
     Road Race               gare in linea (e tappe in linea, solo con TAPPE = tutte)
     Time Trial              cronometro individuali, comprese le TAPPE a cronometro e i prologhi
     General Classification  classifica finale delle corse a tappe (non è una prova olimpica)
-Fuori: cronometro a squadre (TTT), staffetta mista (TTM), Junior, Under 23, altre gare .Pro/.1/.2.
+Fuori: cronometro a squadre (TTT), staffetta mista (TTM), Junior, Under 23, tutte le gare .Pro/.1/.2
+(compresi i Giochi registrati come 1.2: Bolivariani, Mediterraneo, Centroamericani, ODESUR, ORDECA).
 
 Regole:
 - scrive SOLO righe nuove: non modifica e non cancella mai (regola 10 del README);
@@ -53,7 +52,7 @@ from pathlib import Path
 import requests
 
 # ====================================================================== IMPOSTAZIONI
-VERSIONE = "0.1"
+VERSIONE = "0.2"
 CARTELLA = Path(".")
 BASE = "https://uci-competition.tech.uci.ch"
 API = BASE + "/api"
@@ -87,10 +86,7 @@ LIVELLI = {
     "1.WWT": "WorldTour", "2.WWT": "WorldTour",      # donne
     "CC": "Campionati continentali",
     "JR": "Giochi multisport", "JC": "Giochi multisport",
-    "1.2": "Giochi multisport",                      # solo se il nome è quello di un Gioco (vedi sotto)
 }
-# Molti Giochi multisport sono registrati come normali gare 1.2, una «gara» per ogni prova
-NOME_GIOCHI = re.compile(r"\b(juegos|giochi|jeux|games)\b", re.I)
 # Categorie del sito tenute -> valore di «Gender» in Notion
 CATEGORIE = {"ME": "Men", "WE": "Women"}
 # Codice della prova sul sito -> «Specialità». GC non è un codice del sito: lo uso per la
@@ -212,12 +208,9 @@ def secondi_finali(valore, sec_vincitore, precedente):
 
 
 def nome_torneo(g):
-    """Nome per il select «Torneo», senza virgole, sempre con anno e paese. Dai Giochi in classe 1.2
-    tolgo la sigla della prova («- ME ITT»), così le 4 gare hanno lo stesso «Torneo»."""
+    """Nome per il select «Torneo», senza virgole, sempre con anno e paese."""
     anno, paese = g["endDate"][:4], g.get("countryCode") or "?"
     n = pulisci((g.get("name") or "").replace(",", " "))
-    if g["classCode"] == "1.2":
-        n = pulisci(re.sub(r"[\s-]*\b(ME|WE|ITT|IRR|RR)\b", " ", n))
     if not re.search(r"\b20\d{2}\b", n):
         n = f"{n} {anno}"
     coda = f" ({paese})"
@@ -284,8 +277,6 @@ def elenco_gare():
             for g in blocco:
                 if g.get("classCode") != classe:
                     continue                                   # se il filtro del sito non funzionasse
-                if classe == "1.2" and not NOME_GIOCHI.search(g.get("name") or ""):
-                    continue                                   # normale gara 1.2: fuori
                 categorie = g.get("categoryCodes") or []
                 if categorie and not any(c in CATEGORIE for c in categorie):
                     continue                                   # gare solo Junior o Under 23
@@ -420,6 +411,9 @@ def controlla_colonne():
                  + ". Colonne presenti: " + ", ".join(props))
 
 
+# Se una classifica è già in Notion e le mancano al massimo tante righe così, quasi certamente Notion
+# le sta nascondendo: non le scrivo e le segnalo (README, regola 12).
+POCHE_MANCANTI = 5
 LIMITE_NOTION = 10000   # una ricerca dell'API restituisce al massimo 10.000 righe (regola 11 del README)
 
 
@@ -575,6 +569,12 @@ def main():
                 for props in righe_notion({"property": COLONNE["fonte"], "url": {"equals": link}}, PER_CREAZIONE):
                     ricorda(props, ids, quaterne)
                 ritrovate += len(ids) - prima
+        sospette = set()
+        for link in {r["Fonte"] for r in righe}:
+            blocco = [r for r in righe if r["Fonte"] == link]
+            mancano = {r["ID univoco"] for r in blocco if r["ID univoco"] not in ids}
+            if 0 < len(mancano) <= POCHE_MANCANTI and any(r["ID univoco"] in ids for r in blocco):
+                sospette |= mancano
         for r in righe:
             uid = r["ID univoco"]
             visti[uid] += 1
@@ -584,6 +584,9 @@ def main():
                 r["Esito"] = "già in Notion"
             elif (r["ID UCI"], r["Specialità"], r["Tappa"], r["Data"]) in quaterne:
                 r["Esito"] = "possibile doppione (non scritta)"
+            elif uid in sospette:
+                r["Esito"] = "da controllare (non scritta)"
+                note.append(f"{r['Riga']}: manca in Notion ma la sua classifica c'è già: non scritta, da controllare")
             else:
                 r["Esito"] = "nuova"
                 if not DRY_RUN:
@@ -639,6 +642,8 @@ def main():
         log(f"  ⚠ risultati che non so leggere come tempo: {', '.join(strani[:20])}")
     log(f"ID univoci ripetuti nel lancio: {sum(v > 1 for v in visti.values())} (deve essere 0) · "
         f"possibili doppioni non scritti: {sum(r['Esito'].startswith('possibile') for r in tutte)}")
+    log(f"Righe da controllare a mano (classifica già in Notion, non scritte): "
+        f"{sum(r['Esito'].startswith('da controllare') for r in tutte)}")
     log(f"Righe che Notion aveva nascosto, ritrovate al controllo prima di scrivere: {ritrovate}")
     italiani = [r for r in tutte if r["NOC"] == "ITA"]
     log(f"Italia: {len(italiani)} righe, {len({r['ID UCI'] for r in italiani})} corridori · "
